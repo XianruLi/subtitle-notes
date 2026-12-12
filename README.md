@@ -38,7 +38,7 @@ python -m src.srt_daemon.main --scan   # 或者命令行扫一遍
 笔记默认生成在 `output/<文件名>/` 下（可以改成跟着源文件走，见下）。
 
 > **不想装 Python？** 直接下 Windows 便携版（解压即用，不用装依赖）：
-> [Releases · v0.6.4](https://github.com/XianruLi/subtitle-notes/releases/tag/v0.6.4)
+> [Releases · v0.7.0](https://github.com/XianruLi/subtitle-notes/releases/tag/v0.7.0)
 > —— 解压后双击 `SRTDaemon.exe`，第一次仍需自己填 `.env`。
 
 ## 三种入口，按场景选
@@ -172,25 +172,35 @@ transcribe:
 
 关闭时行为就是"永远用配置的模型"；命令里显式 `--model` 永远优先于这套策略。
 
-## GPU 加速（RTX 30/40/50 系列）
+## GPU 加速（NVIDIA，RTX 系列和 GTX 10xx / Quadro P 系列老卡）
 
 ```yaml
 transcribe:
   device: "auto"        # auto = 先试 cuda，失败自动回退 cpu
-  compute_type: "auto"  # cuda 用 float16，cpu 用 int8
+  compute_type: "auto"  # cuda 按显卡能力选：RTX 等新卡 float16，Pascal 老卡 int8；cpu 用 int8
 ```
 
-1. 装最新显卡驱动
-2. 装 **CUDA 12.x + cuDNN 9**（CTranslate2 4.7 的要求）
+1. 装最新显卡驱动（要支持 CUDA 12）
+2. 装 **CUDA 12.x 的 cuBLAS + cuDNN 9**（CTranslate2 4.7 的要求）。用源码运行时最省事：
+   `pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"`，程序会自动找到这些库；
+   便携版 exe 不带 CUDA 库，需要系统装 CUDA Toolkit + cuDNN
 3. 保持 `device: auto`，启动日志会显示实际用的设备：
 
 ```text
-Model ready in 2.9s (device=cuda compute=float16)
+Loading whisper model large-v3 (device=cuda compute=int8 threads=8 allocator=cuda_malloc_async)
 ```
 
 显存参考：`large-v3` float16 约 3–4 GB；8 GB 以上可以放心用。
+4 GB 的老卡（如 Quadro P1000）用 int8 也能跑 `large-v3` + beam 5：程序默认启用 CUDA 的
+async 显存分配器（`CT2_CUDA_ALLOCATOR=cuda_malloc_async`，自己设置的值优先），
+实测输出和速度都不变，但显存更省。
 
-> 没有可用的 GPU 也没关系：程序会打印警告并自动回退到 `cpu/int8`。
+P1000 实测（4 分钟课程，beam 5）：英文用 `large-v3-turbo` 约 6× 实时、质量与 large-v3 相当；
+中文 turbo 的同音错字明显更多，建议 `large-v3`（GPU 约 1.2× 实时，CPU 约 0.35×）。
+详见 [doc/OPERATIONS.md](doc/OPERATIONS.md) 的 4l 节。
+
+> 没有可用的 GPU 也没关系：程序会打印警告并自动回退到 `cpu/int8`；
+> 转录中途显存不足时，也会自动用 CPU 重做这个文件。
 
 ## 支持的模型
 
@@ -290,7 +300,7 @@ dist\SRTDaemon\SRTDaemon.exe --selftest
 
 **转录太慢**：换 `medium`/`small`，或开 GPU；也可以打开长音频自动降级。
 
-**GPU 加载失败**：确认 CUDA 12 + cuDNN 9 已装、驱动够新；不改也能自动回退 CPU。
+**GPU 加载失败**：确认 CUDA 12 cuBLAS + cuDNN 9 已装、驱动够新；不改也能自动回退 CPU。日志若显示 `device=cpu`，往上找 `Cannot load ... on cuda` 那行看原因。
 
 **B站没有字幕**：确认 cookies 有效；有的分P 字幕只覆盖很小一部分，程序会拒绝这种字幕。
 
@@ -298,6 +308,16 @@ dist\SRTDaemon\SRTDaemon.exe --selftest
 填「说话人数」。
 
 ## 更新日志
+
+**v0.7.0（2026-12-12）**
+
+- **老 NVIDIA 显卡也能用 GPU 转录**：`compute_type: auto` 按显卡实际支持的精度选择，
+  Pascal 卡（GTX 10xx、Quadro P1000 等）用 int8；以前固定 float16，在这些卡上加载失败后
+  悄悄回退 CPU
+- 用 pip 装的 cuBLAS / cuDNN（`nvidia-cublas-cu12`、`nvidia-cudnn-cu12`）会被自动找到
+- 默认启用 CUDA async 显存分配器：4 GB 显存可跑 large-v3 + beam 5，输出和速度不变
+- 转录中途 GPU 显存不足时，自动用 CPU 重做这个文件，不再整个任务失败
+- 文档补充 P1000 实测：英文 / 中文课程，large-v3 与 large-v3-turbo、不同 beam 的速度和质量
 
 **v0.6.4（2026-11-28）**
 

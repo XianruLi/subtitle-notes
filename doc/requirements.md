@@ -182,7 +182,7 @@
 - **FR-86**: 长录音自动降级：时长 ≥ transcribe.long_media.threshold_minutes（默认 30 分钟）
   且未显式指定模型时，自动改用 transcribe.long_media.model（默认 medium），
   日志明确打印切换过程；显式 --model 始终优先
-- **FR-87**: GPU 支持：transcribe.device: auto 先尝试 cuda（float16），
+- **FR-87**: GPU 支持：transcribe.device: auto 先尝试 cuda（精度按显卡能力自动选：支持则 float16，Pascal 等老卡用 int8），
   失败自动回退 cpu（int8）；计算精度可选 auto/int8/int8_float16/float16/float32；
   模型名可填任意 CTranslate2 模型（large-v3-turbo、distil-large-v3、社区微调）
 

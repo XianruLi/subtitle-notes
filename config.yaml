@@ -164,7 +164,9 @@ transcribe:
   model: "large-v3"
   # cpu | cuda | auto   ("auto" tries cuda first and falls back to cpu)
   device: "auto"
-  # cpu: int8 (fast) / float32   cuda: float16 (default) / int8_float16
+  # auto: cpu -> int8; cuda -> the fastest type the card supports (float16 on
+  # Turing/RTX and newer, int8 on Pascal cards such as Quadro P1000 / GTX 10xx).
+  # Manual: int8 / int8_float16 / float16 / float32
   compute_type: "auto"
   # Optional: long recordings switch to a faster model (a 2-hour lecture on
   # large-v3 takes hours). OFF by default, so the configured model is always

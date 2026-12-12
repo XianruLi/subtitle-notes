@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -10,7 +11,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from src.srt_daemon.config import Config
-from src.srt_daemon.transcribe import Transcriber, probe_media_duration
+from src.srt_daemon.transcribe import (
+    Transcriber,
+    best_cuda_compute_type,
+    probe_media_duration,
+)
 
 needs_ffmpeg = pytest.mark.skipif(
     shutil.which("ffmpeg") is None, reason="ffmpeg is not installed"
@@ -52,13 +57,31 @@ class TestProbeDuration:
         assert probe_media_duration(tmp_path / "nope.wav") == 0.0
 
 
+BEST_CUDA = "src.srt_daemon.transcribe.best_cuda_compute_type"
+
+
+def fake_ctranslate2(supported: set[str]) -> MagicMock:
+    module = MagicMock()
+    module.get_supported_compute_types.return_value = supported
+    return module
+
+
 class TestDeviceAttempts:
     def test_auto_tries_gpu_then_cpu(self, temp_config: Config) -> None:
         with_transcribe(temp_config, device="auto", compute_type="auto")
 
-        attempts = transcriber(temp_config)._device_attempts()
+        with patch(BEST_CUDA, return_value="float16"):
+            attempts = transcriber(temp_config)._device_attempts()
 
         assert attempts == [("cuda", "float16"), ("cpu", "int8")]
+
+    def test_auto_uses_int8_on_pascal(self, temp_config: Config) -> None:
+        with_transcribe(temp_config, device="auto", compute_type="auto")
+
+        with patch(BEST_CUDA, return_value="int8"):
+            attempts = transcriber(temp_config)._device_attempts()
+
+        assert attempts == [("cuda", "int8"), ("cpu", "int8")]
 
     def test_cpu_only(self, temp_config: Config) -> None:
         with_transcribe(temp_config, device="cpu", compute_type="int8")
@@ -68,7 +91,8 @@ class TestDeviceAttempts:
     def test_cuda_falls_back_to_cpu(self, temp_config: Config) -> None:
         with_transcribe(temp_config, device="cuda", compute_type="auto")
 
-        attempts = transcriber(temp_config)._device_attempts()
+        with patch(BEST_CUDA, return_value="float16"):
+            attempts = transcriber(temp_config)._device_attempts()
 
         assert attempts[0] == ("cuda", "float16")
         assert attempts[-1] == ("cpu", "int8")
@@ -77,6 +101,30 @@ class TestDeviceAttempts:
         with_transcribe(temp_config, device="cuda", compute_type="int8_float16")
 
         assert transcriber(temp_config)._device_attempts()[0] == ("cuda", "int8_float16")
+
+
+class TestBestCudaComputeType:
+    def test_turing_and_newer_get_float16(self) -> None:
+        module = fake_ctranslate2({"float16", "int8_float16", "int8", "float32"})
+        with patch.dict("sys.modules", {"ctranslate2": module}):
+            assert best_cuda_compute_type() == "float16"
+
+    def test_pascal_gets_int8(self) -> None:
+        # What CTranslate2 4.7 reports for a Quadro P1000 (CC 6.1).
+        module = fake_ctranslate2({"int8_float32", "float32", "int8"})
+        with patch.dict("sys.modules", {"ctranslate2": module}):
+            assert best_cuda_compute_type() == "int8"
+
+    def test_float32_only(self) -> None:
+        module = fake_ctranslate2({"float32"})
+        with patch.dict("sys.modules", {"ctranslate2": module}):
+            assert best_cuda_compute_type() == "float32"
+
+    def test_query_failure_keeps_old_default(self) -> None:
+        module = MagicMock()
+        module.get_supported_compute_types.side_effect = RuntimeError("no CUDA")
+        with patch.dict("sys.modules", {"ctranslate2": module}):
+            assert best_cuda_compute_type() == "float16"
 
 
 class TestLongRecordingPolicy:
@@ -145,10 +193,108 @@ class TestModelLoadingFallback:
                 if device == "cuda":
                     raise RuntimeError("no CUDA driver")
 
-        with patch("faster_whisper.WhisperModel", FakeModel):
+        with patch("faster_whisper.WhisperModel", FakeModel), patch(
+            BEST_CUDA, return_value="float16"
+        ):
             model = subject._ensure_asr()
 
         assert isinstance(model, FakeModel)
         assert calls == ["cuda", "cpu"]
         assert subject._device == "cpu"
         assert subject._compute_type == "int8"
+
+
+class TestGpuOutOfMemoryFallback:
+    """Decoding can run out of VRAM after a successful load (P1000 + large-v3)."""
+
+    @staticmethod
+    def fake_model(device: str, fail_with: str = ""):
+        from types import SimpleNamespace
+
+        def segments():
+            if fail_with:
+                raise RuntimeError(fail_with)
+            yield SimpleNamespace(start=0.0, end=1.0, text=device, words=[])
+
+        def transcribe(path, **options):
+            info = SimpleNamespace(language="en", duration=1.0, language_probability=0.9)
+            return segments(), info
+
+        return SimpleNamespace(transcribe=transcribe, device=device)
+
+    def test_cuda_oom_redoes_file_on_cpu(self, temp_config: Config, tmp_path: Path) -> None:
+        with_transcribe(temp_config, device="auto", compute_type="auto", vad_filter=True)
+        subject = transcriber(temp_config)
+        loads: list[str] = []
+
+        def ensure(self):
+            if self._asr is None:
+                loads.append(self._device)
+                fail = "CUDA failed with error out of memory" if self._device != "cpu" else ""
+                self._asr = TestGpuOutOfMemoryFallback.fake_model(self._device, fail)
+                if self._device != "cpu":
+                    self._device = "cuda"
+            return self._asr
+
+        with patch.object(Transcriber, "_ensure_asr", ensure):
+            segments, _, _ = subject._run_asr(tmp_path / "a.wav")
+
+        assert [s.text for s in segments] == ["cpu"]
+        assert loads == ["auto", "cpu"]
+        assert subject._device == "cpu"
+        assert subject._compute_type == "int8"
+
+    def test_oom_on_cpu_is_raised(self, temp_config: Config, tmp_path: Path) -> None:
+        with_transcribe(temp_config, device="cpu", compute_type="int8")
+        subject = transcriber(temp_config)
+        model = self.fake_model("cpu", "out of memory")
+
+        with patch.object(Transcriber, "_ensure_asr", lambda self: model):
+            with pytest.raises(RuntimeError, match="out of memory"):
+                subject._run_asr(tmp_path / "a.wav")
+
+    def test_other_cuda_errors_are_raised(self, temp_config: Config, tmp_path: Path) -> None:
+        with_transcribe(temp_config, device="cuda", compute_type="int8")
+        subject = transcriber(temp_config)
+        model = self.fake_model("cuda", "cuDNN failed")
+
+        with patch.object(Transcriber, "_ensure_asr", lambda self: model):
+            with pytest.raises(RuntimeError, match="cuDNN"):
+                subject._run_asr(tmp_path / "a.wav")
+
+
+class TestCudaAllocator:
+    """CTranslate2 should default to CUDA's async allocator (fits large-v3 in 4 GB)."""
+
+    def test_sets_async_when_unset(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from src.srt_daemon.transcribe import configure_cuda_allocator
+
+        monkeypatch.delenv("CT2_CUDA_ALLOCATOR", raising=False)
+
+        assert configure_cuda_allocator() == "cuda_malloc_async"
+        assert os.environ["CT2_CUDA_ALLOCATOR"] == "cuda_malloc_async"
+
+    def test_user_value_wins(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from src.srt_daemon.transcribe import configure_cuda_allocator
+
+        monkeypatch.setenv("CT2_CUDA_ALLOCATOR", "cub_caching")
+
+        assert configure_cuda_allocator() == "cub_caching"
+        assert os.environ["CT2_CUDA_ALLOCATOR"] == "cub_caching"
+
+    def test_set_before_model_loads(
+        self, temp_config: Config, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.delenv("CT2_CUDA_ALLOCATOR", raising=False)
+        with_transcribe(temp_config, device="cuda", compute_type="int8")
+        subject = transcriber(temp_config)
+        seen: list[str] = []
+
+        class FakeModel:
+            def __init__(self, name: str, device: str, compute_type: str, cpu_threads: int):
+                seen.append(os.environ.get("CT2_CUDA_ALLOCATOR", ""))
+
+        with patch("faster_whisper.WhisperModel", FakeModel):
+            subject._ensure_asr()
+
+        assert seen == ["cuda_malloc_async"]

@@ -86,7 +86,7 @@
 |------|------|
 | Whisper 模型 | 默认 large-v3；下拉里也有 large-v3-turbo / medium / small，**可以直接输入任意 CTranslate2 模型名** |
 | 设备 | auto（先试 GPU，失败自动回退 CPU）/ cpu / cuda |
-| 计算精度 | auto（GPU 用 float16，CPU 用 int8）/ int8 / int8_float16 / float16 / float32 |
+| 计算精度 | auto（GPU 按显卡能力选：RTX 等新卡 float16，P1000 / GTX 10xx 等 Pascal 卡 int8；CPU 用 int8）/ int8 / int8_float16 / float16 / float32 |
 | 语言 | auto 自动识别，或指定 en / zh / ja / ko / de |
 | 聚类后端 | sherpa（本地，推荐）/ pyannote（需 HF token）/ none |
 | 说话人数 | 空 = 自动；**知道有几个人就直接填，最准** |

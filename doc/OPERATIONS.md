@@ -179,8 +179,8 @@ python -m src.srt_daemon.transcribe meeting.mp3 --diarizer none  # 不要说话�
 | medium | x0.89 | 67 分钟 |
 | small | x1.65 | 36 分钟 |
 
-> 说话人聚类额外约音频时长的 1/3（实测 40 秒音频约 15 秒）；Quadro P1000 无法加速
-> （int8 需 compute capability ≥ 7.0，float16 实测报错）。长会议建议先用 --model small 看结构，
+> 说话人聚类额外约音频时长的 1/3（实测 40 秒音频约 15 秒）。Quadro P1000（compute capability 6.1）
+> 不支持 float16，但 CTranslate2 4.7 报告它支持 int8 / float32，可以用 GPU 跑 int8，见 4l 节。长会议建议先用 --model small 看结构，
 > 需要高质量文本再上 --model medium。
 
 **说话人聚类调参**（重要）：
@@ -337,7 +337,7 @@ dist\SRTDaemon\SRTDaemon.exe --selftest
 ```yaml
 transcribe:
   device: "auto"        # auto = 先试 cuda，失败自动回退 cpu
-  compute_type: "auto"  # auto = cuda 用 float16，cpu 用 int8
+  compute_type: "auto"  # auto = cuda 用显卡支持的最快精度（新卡 float16，Pascal 卡 int8），cpu 用 int8
 ```
 
 启动时会打印实际用的设备：
@@ -354,6 +354,64 @@ Model ready in 2.9s (device=cpu compute=int8)
 2. 装 **CUDA 12.x + cuDNN 9**（CTranslate2 4.7 的要求）
 3. config.yaml 里保持 device: auto（或显式写 cuda）
 4. 显存参考：large-v3 float16 约 3–4 GB，8 GB 以上可以放心用
+
+**在 Quadro P1000 / GTX 10xx 这类 Pascal 显卡上**（compute capability 6.1）：
+
+1. 显卡驱动要支持 CUDA 12（≥ 528 版）
+2. 装 CUDA 12 的 cuBLAS 和 cuDNN 9，最省事是用 pip：
+   `pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"`
+   程序会自动把 `site-packages/nvidia/*/bin` 加进 DLL 搜索路径，不用改 PATH
+3. device / compute_type 都保持 auto，日志应显示 `device=cuda compute=int8`
+4. 显存 4 GB：large-v3 int8 加载后占约 1.8 GB，beam 5 解码峰值约 3.9 GB，只能勉强放下
+
+**CUDA 显存分配器**：程序用 GPU 时默认设置 `CT2_CUDA_ALLOCATOR=cuda_malloc_async`，
+改用 CUDA 驱动自带的显存池。CTranslate2 默认的缓存分配器会按档位向上取整并缓存用过的显存，
+速度快但浪费显存，P1000 上 large-v3 + beam 5 用它会爆显存。实测两种分配器输出的文字和时间戳
+逐段完全一致，速度也一样。如果想换回默认分配器，启动前自己设置环境变量
+`CT2_CUDA_ALLOCATOR=cub_caching` 即可，程序不会覆盖你设置的值。日志里的
+`Loading whisper model ... allocator=...` 会显示当前用的是哪个分配器。
+
+**P1000 实测**（2026-12-12，int8，VAD 开，不含聚类）
+
+合成语音（4 分钟英文 TTS）测速度：
+
+| 模型 / 设置 | GPU (P1000) | CPU (i7-8850H, 8 线程) |
+|------|---------|-------------|
+| small, beam 5 | x9.35 | x2.91 |
+| medium, beam 5 | x3.99 | 约 x0.89（见上表，真实会议录音） |
+
+真实课程视频（Articulated Robotics 第 05 集 5:00–9:00，英文）测 large-v3 的速度和质量：
+
+| 设置 | 结果 | 峰值显存 | 与 CPU beam 5 逐词差异 |
+|------|------|---------|-----------|
+| CPU, beam 5（基准） | x0.33 | — | — |
+| GPU, beam 5 | 显存不足 | 约 3.6 GB 时失败 | — |
+| GPU, beam 5 + `CT2_CUDA_ALLOCATOR=cuda_malloc_async` | x1.30 | 3949 MB（贴着 4 GB 上限） | 4.2%，多是拼写差异（xacro / exacro），质量相当 |
+| GPU, beam 1 / beam 3 | 显存不足 | 约 3.6 GB 时失败 | — |
+| GPU, beam 1 + `best_of: 1` | x1.38 | 2.4 GB | 23%：出现复读和重复整句，**不可用** |
+
+large-v3-turbo 对比（同一台机器，int8，beam 5，VAD 开）：
+
+| 素材 | 设置 | 速度 | 峰值显存 | 与 large-v3 CPU beam 5 差异 |
+|------|------|------|---------|-----------|
+| 英文课程 4 分钟 | turbo GPU | x6.05 | 1.4 GB | 逐词 4.7%，与 large-v3 同一水平 |
+| 英文课程 4 分钟 | turbo CPU | x1.14 | — | 逐词 4.9% |
+| 中文课程 4 分钟（TRC4800 Joint Control 10:00–14:00） | large-v3 CPU（基准） | x0.38 | — | — |
+| 同上 | large-v3 GPU + async 分配器 | x1.17 | 3.86 GB | 逐字 1.7%，质量相当（个别术语反而更准） |
+| 同上 | turbo GPU | x4.32 | 1.6 GB | 逐字 7.3%：约一半是丢掉"啊/呃"，其余是术语同音错字（高斯→高丝、增益→增议），结尾有一次复读 |
+
+结论：
+- beam 1 省不了多少显存：解码失败时 faster-whisper 会用 best_of=5 个候选重新采样，显存和 beam 5 差不多。
+  再把 best_of 降到 1 虽然不爆显存，但在真实音频上会出现明显的复读幻觉。
+- 同为 beam 5 时，GPU 和 CPU 的质量相当，差异来自 int8 计算核心不同，不是谁系统性更差。
+- 4 GB 显存跑 large-v3 + beam 5 只能勉强放下（要配合 async 分配器），长文件仍有可能爆显存。
+- P1000 建议：英文内容用 `large-v3-turbo`（快约 18 倍，质量不降）；中文内容要质量用 large-v3（async 分配器已默认启用），
+  turbo 的中文同音错字明显更多。
+
+完整流程（medium + 词级时间戳 + sherpa 聚类）4 分钟音频共 250 秒：识别 140 秒，聚类 102 秒。
+聚类仍在 CPU 上，换 GPU 后它成了主要耗时。
+
+转录中途显存不足时，程序会打印警告并自动用 CPU 重做这个文件（之后的文件也留在 CPU 上，直到重启任务）。
 
 > 打包的 exe **没有内置** CUDA 运行库，依赖系统 PATH 里的 CUDA/cuDNN。
 > 只想在 exe 里用 GPU 的话，最稳是装 CUDA Toolkit；或直接用源码跑。

@@ -446,6 +446,91 @@ class TranscriptionState:
 
 
 # ---------------------------------------------------------------------------
+# GPU helpers
+# ---------------------------------------------------------------------------
+
+# Best first. float16 needs compute capability >= 7.0 (Turing and newer);
+# older cards such as Pascal (Quadro P1000, GTX 10xx, CC 6.1) only offer the
+# int8 / float32 variants, so "auto" must not hard-code float16.
+CUDA_COMPUTE_PREFERENCE = ("float16", "int8_float16", "int8", "int8_float32", "float32")
+
+_cuda_dll_dirs_registered = False
+
+# CTranslate2's default CUDA allocator caches freed blocks and rounds requests
+# up to coarse bins: fast, but wasteful. On a 4 GB card (Quadro P1000)
+# large-v3 + beam 5 runs out of memory with it and fits with CUDA's own
+# stream-ordered pool. Measured on 2026-12-12: identical text and timestamps,
+# same speed. A value the user already exported wins.
+CUDA_ALLOCATOR_ENV = "CT2_CUDA_ALLOCATOR"
+CUDA_ALLOCATOR_DEFAULT = "cuda_malloc_async"
+
+
+def best_cuda_compute_type() -> str:
+    """The fastest compute type the local CUDA device supports.
+
+    Falls back to "float16" when CTranslate2 cannot be queried, so the load
+    attempt fails loudly and the CPU fallback takes over as before.
+    """
+    try:
+        import ctranslate2
+
+        supported = set(ctranslate2.get_supported_compute_types("cuda"))
+    except Exception:  # noqa: BLE001 - no CUDA build / driver
+        return "float16"
+    for compute_type in CUDA_COMPUTE_PREFERENCE:
+        if compute_type in supported:
+            return compute_type
+    return "float16"
+
+
+def is_cuda_oom(exc: BaseException) -> bool:
+    """True for CTranslate2's "CUDA failed with error out of memory"."""
+    return "out of memory" in str(exc).lower()
+
+
+def configure_cuda_allocator() -> str:
+    """Default CTranslate2 to CUDA's async allocator; returns the value in effect.
+
+    Must run before CTranslate2 first touches the GPU, i.e. before a model is
+    loaded on CUDA. Has no effect on CPU inference.
+    """
+    return os.environ.setdefault(CUDA_ALLOCATOR_ENV, CUDA_ALLOCATOR_DEFAULT)
+
+
+def register_cuda_dll_dirs() -> None:
+    """Let CTranslate2 find cuBLAS / cuDNN installed from pip on Windows.
+
+    ``pip install nvidia-cublas-cu12 nvidia-cudnn-cu12`` puts the DLLs in
+    ``site-packages/nvidia/*/bin``, which Windows does not search. CTranslate2
+    loads cuBLAS lazily, so adding those folders before the model loads is
+    enough. No-op elsewhere or when the packages are absent.
+    """
+    global _cuda_dll_dirs_registered
+    if _cuda_dll_dirs_registered or sys.platform != "win32":
+        return
+    _cuda_dll_dirs_registered = True
+    import site
+
+    roots = list(site.getsitepackages())
+    user_site = site.getusersitepackages()
+    if isinstance(user_site, str):
+        roots.append(user_site)
+    found: list[str] = []
+    for root in roots:
+        for bin_dir in sorted(Path(root, "nvidia").glob("*/bin")):
+            if bin_dir.is_dir() and str(bin_dir) not in found:
+                found.append(str(bin_dir))
+    for bin_dir in found:
+        try:
+            os.add_dll_directory(bin_dir)
+        except (OSError, AttributeError):
+            pass
+    if found:
+        os.environ["PATH"] = os.pathsep.join(found + [os.environ.get("PATH", "")])
+        log.debug("Added CUDA DLL folders: %s", found)
+
+
+# ---------------------------------------------------------------------------
 # Transcriber
 # ---------------------------------------------------------------------------
 
@@ -524,6 +609,8 @@ class Transcriber:
     def _ensure_asr(self) -> Any:
         if self._asr is not None:
             return self._asr
+        register_cuda_dll_dirs()
+        allocator = configure_cuda_allocator()
         try:
             from faster_whisper import WhisperModel
         except ImportError as exc:  # pragma: no cover - environment dependent
@@ -534,8 +621,9 @@ class Transcriber:
         last_error: Optional[Exception] = None
         for device, compute_type in self._device_attempts():
             log.info(
-                "Loading whisper model %s (device=%s compute=%s threads=%s)",
+                "Loading whisper model %s (device=%s compute=%s threads=%s%s)",
                 self._model_name, device, compute_type, self._cpu_threads,
+                f" allocator={allocator}" if device == "cuda" else "",
             )
             started = time.time()
             try:
@@ -575,7 +663,9 @@ class Transcriber:
         def resolve(dev: str) -> str:
             if compute not in ("", "auto"):
                 return compute
-            return "float16" if dev == "cuda" else "int8"
+            if dev == "cuda":
+                return best_cuda_compute_type()
+            return "int8"
 
         if device in ("", "auto"):
             return [("cuda", resolve("cuda")), ("cpu", resolve("cpu"))]
@@ -619,8 +709,33 @@ class Transcriber:
     # -- ASR ------------------------------------------------------------------
 
     def _run_asr(self, wav_path: Path) -> tuple[list[AsrSegment], str, float]:
-        """Run faster-whisper over *wav_path* and collect its segments."""
-        model = self._ensure_asr()
+        """Run faster-whisper over *wav_path*; redo it on CPU if the GPU runs out of memory.
+
+        Loading can succeed and decoding still fail: large-v3 with beam 5 needs
+        ~3.9 GB on a 4 GB Quadro P1000 and dies mid-file. The load-time
+        fallback in _ensure_asr cannot see that, so catch it here.
+        """
+        try:
+            return self._run_asr_with(self._ensure_asr(), wav_path)
+        except Exception as exc:  # noqa: BLE001 - only CUDA OOM is handled
+            if self._device != "cuda" or not is_cuda_oom(exc):
+                raise
+            log.warning(
+                "GPU ran out of memory (model=%s compute=%s beam=%s) — redoing this "
+                "file on CPU. To stay on this GPU, use a smaller model (medium / "
+                "large-v3-turbo); lowering beam_size barely helps because the "
+                "temperature fallback still decodes best_of=5 candidates.",
+                self._model_name, self._compute_type, self._beam_size,
+            )
+            self._asr = None
+            self._device = "cpu"
+            self._compute_type = "int8"
+            return self._run_asr_with(self._ensure_asr(), wav_path)
+
+    def _run_asr_with(
+        self, model: Any, wav_path: Path
+    ) -> tuple[list[AsrSegment], str, float]:
+        """Run *model* over *wav_path* and collect its segments."""
         options = dict(
             beam_size=self._beam_size,
             language=self._language,
@@ -637,7 +752,7 @@ class Transcriber:
             # (silero_vad_v6.onnx), so every transcription died with
             # ONNXRuntimeError NO_SUCHFILE. Retry without the VAD filter: it is
             # an optimisation, not a requirement.
-            if not options["vad_filter"]:
+            if not options["vad_filter"] or is_cuda_oom(exc):
                 raise
             log.warning(
                 "ASR failed with VAD enabled (%s: %s) — retrying without the VAD filter",

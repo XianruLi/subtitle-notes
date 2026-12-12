@@ -155,7 +155,7 @@ flowchart TD
 
     C2 --> D["_ensure_asr 设备尝试链"]
     C3 --> D
-    D --> D1["cuda + float16"]
+    D --> D1["cuda + 显卡支持的最快精度 float16 / int8"]
     D1 -->|"失败"| D2["cpu + int8"]
     D2 --> E["ffmpeg 解码 16kHz 单声道"]
 
