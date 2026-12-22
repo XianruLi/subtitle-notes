@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -244,6 +245,44 @@ class TestGpuOutOfMemoryFallback:
         assert subject._device == "cpu"
         assert subject._compute_type == "int8"
 
+    @pytest.mark.parametrize("fails_early", [True, False])
+    def test_missing_cuda_runtime_redoes_file_on_cpu(
+        self, temp_config: Config, tmp_path: Path, fails_early: bool
+    ) -> None:
+        """The EXE on a PC with an NVIDIA card but no CUDA runtime.
+
+        cuBLAS is loaded lazily: with language detection the error comes from
+        transcribe() itself, with a fixed language only while decoding.
+        """
+        message = "Library cublas64_12.dll is not found or cannot be loaded"
+        with_transcribe(temp_config, device="auto", compute_type="auto", vad_filter=True)
+        subject = transcriber(temp_config)
+        calls: list[str] = []
+
+        def ensure(self):
+            device = "cpu" if self._device == "cpu" else "cuda"
+            self._device = device
+            model = TestGpuOutOfMemoryFallback.fake_model(
+                device, message if device == "cuda" else ""
+            )
+            inner = model.transcribe
+
+            def transcribe(path, **options):
+                calls.append(device)
+                if fails_early and device == "cuda":
+                    raise RuntimeError(message)
+                return inner(path, **options)
+
+            model.transcribe = transcribe
+            return model
+
+        with patch.object(Transcriber, "_ensure_asr", ensure):
+            segments, _, _ = subject._run_asr(tmp_path / "a.wav")
+
+        assert [s.text for s in segments] == ["cpu"]
+        assert calls == ["cuda", "cpu"]  # no pointless retry without VAD
+        assert subject._compute_type == "int8"
+
     def test_oom_on_cpu_is_raised(self, temp_config: Config, tmp_path: Path) -> None:
         with_transcribe(temp_config, device="cpu", compute_type="int8")
         subject = transcriber(temp_config)
@@ -261,6 +300,32 @@ class TestGpuOutOfMemoryFallback:
         with patch.object(Transcriber, "_ensure_asr", lambda self: model):
             with pytest.raises(RuntimeError, match="cuDNN"):
                 subject._run_asr(tmp_path / "a.wav")
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows DLL search only")
+class TestCudaDllDirs:
+    @pytest.mark.parametrize("frozen", [True, False])
+    def test_exe_uses_the_runtime_of_python_on_path(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, frozen: bool
+    ) -> None:
+        from src.srt_daemon import transcribe
+
+        python = tmp_path / "Python"
+        dll_dir = python / "Lib" / "site-packages" / "nvidia" / "cublas" / "bin"
+        dll_dir.mkdir(parents=True)
+        (python / "python.exe").write_bytes(b"")
+        monkeypatch.setattr(transcribe, "_cuda_dll_dirs_registered", False)
+        monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+        monkeypatch.setattr("site.getsitepackages", lambda: [])
+        monkeypatch.setattr("site.getusersitepackages", lambda: str(tmp_path / "none"))
+        monkeypatch.setenv("PATH", str(python))
+        added: list[str] = []
+        monkeypatch.setattr(os, "add_dll_directory", added.append)
+
+        transcribe.register_cuda_dll_dirs()
+
+        assert added == ([str(dll_dir)] if frozen else [])
+        assert os.environ["PATH"].startswith(str(dll_dir)) is frozen
 
 
 class TestCudaAllocator:

@@ -89,3 +89,14 @@ class TestTheme:
     def test_dark_mode_defaults_off(self, tmp_path) -> None:
         assert GuiSettings().dark_mode is False
         assert GuiSettings.load(tmp_path / "missing.json").dark_mode is False
+
+
+def test_model_hints_never_reach_the_command_line() -> None:
+    from src.srt_daemon.gui import WHISPER_MODELS
+    from src.srt_daemon.gui_ctk import MODEL_HINTS, model_choices, model_name
+
+    choices = model_choices()
+    assert set(MODEL_HINTS) <= set(WHISPER_MODELS)
+    assert [model_name(choice) for choice in choices] == list(WHISPER_MODELS)
+    assert "中文首选" in choices[0] and "英文首选" in choices[1]
+    assert model_name("Systran/faster-whisper-large-v3") == "Systran/faster-whisper-large-v3"

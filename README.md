@@ -38,7 +38,7 @@ python -m src.srt_daemon.main --scan   # 或者命令行扫一遍
 笔记默认生成在 `output/<文件名>/` 下（可以改成跟着源文件走，见下）。
 
 > **不想装 Python？** 直接下 Windows 便携版（解压即用，不用装依赖）：
-> [Releases · v0.7.1](https://github.com/XianruLi/subtitle-notes/releases/tag/v0.7.1)
+> [Releases · v0.7.2](https://github.com/XianruLi/subtitle-notes/releases/tag/v0.7.2)
 > —— 解压后双击 `SRTDaemon.exe`，第一次仍需自己填 `.env`。
 
 ## 三种入口，按场景选
@@ -183,7 +183,7 @@ transcribe:
 1. 装最新显卡驱动（要支持 CUDA 12）
 2. 装 **CUDA 12.x 的 cuBLAS + cuDNN 9**（CTranslate2 4.7 的要求）。用源码运行时最省事：
    `pip install nvidia-cublas-cu12 "nvidia-cudnn-cu12>=9,<10"`，程序会自动找到这些库；
-   便携版 exe 不带 CUDA 库，需要系统装 CUDA Toolkit + cuDNN
+   便携版 exe 不带 CUDA 库：可以装 CUDA Toolkit + cuDNN，也可以用 PATH 上的 Python 执行上面的 pip 命令，exe 会自动找到
 3. 保持 `device: auto`，启动日志会显示实际用的设备：
 
 ```text
@@ -310,6 +310,13 @@ dist\SRTDaemon\SRTDaemon.exe --selftest
 填「说话人数」。
 
 ## 更新日志
+
+**v0.7.2（2026-12-22）**
+
+- **修复便携版在有 NVIDIA 显卡、但没装 CUDA 运行库的电脑上转录直接失败**（v0.7.0、v0.7.1 受影响）：
+  现在会打印警告并自动用 CPU 转录
+- 便携版会自动使用 PATH 上的 Python 里用 pip 装的 cuBLAS / cuDNN，不必装完整的 CUDA Toolkit
+- 「新建任务」的模型下拉菜单标出中文、英文的推荐模型，表单上方写明配套设置
 
 **v0.7.1（2026-12-22）**
 

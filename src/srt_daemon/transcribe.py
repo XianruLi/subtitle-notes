@@ -488,6 +488,16 @@ def is_cuda_oom(exc: BaseException) -> bool:
     return "out of memory" in str(exc).lower()
 
 
+def is_cuda_library_missing(exc: BaseException) -> bool:
+    """True for "Library cublas64_12.dll is not found or cannot be loaded".
+
+    CTranslate2 loads cuBLAS on first use, so on a PC without the CUDA runtime
+    the model loads fine on the GPU and only decoding fails.
+    """
+    text = str(exc).lower()
+    return "library" in text and "is not found or cannot be loaded" in text
+
+
 def configure_cuda_allocator() -> str:
     """Default CTranslate2 to CUDA's async allocator; returns the value in effect.
 
@@ -503,7 +513,9 @@ def register_cuda_dll_dirs() -> None:
     ``pip install nvidia-cublas-cu12 nvidia-cudnn-cu12`` puts the DLLs in
     ``site-packages/nvidia/*/bin``, which Windows does not search. CTranslate2
     loads cuBLAS lazily, so adding those folders before the model loads is
-    enough. No-op elsewhere or when the packages are absent.
+    enough. The packaged EXE has no site-packages of its own, so it also looks
+    in those of the Python installations on PATH. No-op elsewhere or when the
+    packages are absent.
     """
     global _cuda_dll_dirs_registered
     if _cuda_dll_dirs_registered or sys.platform != "win32":
@@ -515,6 +527,12 @@ def register_cuda_dll_dirs() -> None:
     user_site = site.getusersitepackages()
     if isinstance(user_site, str):
         roots.append(user_site)
+    if getattr(sys, "frozen", False):
+        roots += [
+            str(Path(folder, "Lib", "site-packages"))
+            for folder in os.environ.get("PATH", "").split(os.pathsep)
+            if folder and Path(folder, "python.exe").is_file()
+        ]
     found: list[str] = []
     for root in roots:
         for bin_dir in sorted(Path(root, "nvidia").glob("*/bin")):
@@ -709,24 +727,35 @@ class Transcriber:
     # -- ASR ------------------------------------------------------------------
 
     def _run_asr(self, wav_path: Path) -> tuple[list[AsrSegment], str, float]:
-        """Run faster-whisper over *wav_path*; redo it on CPU if the GPU runs out of memory.
+        """Run faster-whisper over *wav_path*; redo it on CPU if the GPU cannot.
 
         Loading can succeed and decoding still fail: large-v3 with beam 5 needs
         ~3.9 GB on a 4 GB Quadro P1000 and dies mid-file. The load-time
-        fallback in _ensure_asr cannot see that, so catch it here.
+        fallback in _ensure_asr cannot see that, so catch it here. The same
+        goes for a missing CUDA runtime, which also only shows up on decoding.
         """
         try:
             return self._run_asr_with(self._ensure_asr(), wav_path)
-        except Exception as exc:  # noqa: BLE001 - only CUDA OOM is handled
-            if self._device != "cuda" or not is_cuda_oom(exc):
+        except Exception as exc:  # noqa: BLE001 - only the two cases below
+            if self._device != "cuda":
                 raise
-            log.warning(
-                "GPU ran out of memory (model=%s compute=%s beam=%s) — redoing this "
-                "file on CPU. To stay on this GPU, use a smaller model (medium / "
-                "large-v3-turbo); lowering beam_size barely helps because the "
-                "temperature fallback still decodes best_of=5 candidates.",
-                self._model_name, self._compute_type, self._beam_size,
-            )
+            if is_cuda_oom(exc):
+                log.warning(
+                    "GPU ran out of memory (model=%s compute=%s beam=%s) — redoing this "
+                    "file on CPU. To stay on this GPU, use a smaller model (medium / "
+                    "large-v3-turbo); lowering beam_size barely helps because the "
+                    "temperature fallback still decodes best_of=5 candidates.",
+                    self._model_name, self._compute_type, self._beam_size,
+                )
+            elif is_cuda_library_missing(exc):
+                log.warning(
+                    "The CUDA runtime is not installed (%s) — using the CPU, which is "
+                    "much slower. To use the GPU: python -m pip install "
+                    "nvidia-cublas-cu12 \"nvidia-cudnn-cu12>=9,<10\"",
+                    exc,
+                )
+            else:
+                raise
             self._asr = None
             self._device = "cpu"
             self._compute_type = "int8"
@@ -752,7 +781,11 @@ class Transcriber:
             # (silero_vad_v6.onnx), so every transcription died with
             # ONNXRuntimeError NO_SUCHFILE. Retry without the VAD filter: it is
             # an optimisation, not a requirement.
-            if not options["vad_filter"] or is_cuda_oom(exc):
+            if (
+                not options["vad_filter"]
+                or is_cuda_oom(exc)
+                or is_cuda_library_missing(exc)
+            ):
                 raise
             log.warning(
                 "ASR failed with VAD enabled (%s: %s) — retrying without the VAD filter",

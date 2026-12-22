@@ -61,6 +61,32 @@ OUTPUT_LOCATION_VALUES = {
     OUTPUT_LOCATIONS[1]: "source",
 }
 
+# Hints shown next to the model names in the 新建任务 drop-down, and the line
+# above the form.  Measured on a Quadro P1000 on 2026-12-12 with real lectures
+# (int8, beam 5, VAD on): see doc/OPERATIONS.md, section 4l.
+MODEL_HINTS = {
+    "large-v3": "中文首选，最准",
+    "large-v3-turbo": "英文首选，与 large-v3 一样准，快约 5 倍",
+}
+MODEL_TIP = (
+    "P1000 实测：中文用 large-v3 + 语言 zh（turbo 同音错字多）；"
+    "英文用 large-v3-turbo + 语言 en。设备、计算精度都保持 auto，beam_size 保持 5"
+)
+
+
+def model_choices() -> list[str]:
+    """Model names for the drop-down, with a hint after the recommended ones."""
+    return [
+        f"{name}（{MODEL_HINTS[name]}）" if name in MODEL_HINTS else name
+        for name in WHISPER_MODELS
+    ]
+
+
+def model_name(choice: str) -> str:
+    """The bare model name of a drop-down entry (typed names pass through)."""
+    return choice.split("（", 1)[0].strip()
+
+
 # Stage labels shown on the progress lines.
 TRANSCRIBE_STAGE_LABELS = {
     "loading": "解码音频 / 加载模型",
@@ -619,8 +645,11 @@ class App:
         self.trans_bar.pack(fill="x", pady=(6, 0))
         self.trans_bar.set(0)
 
+        ctk.CTkLabel(
+            media.body, text=MODEL_TIP, font=_font(11), text_color=MUTED, anchor="w",
+        ).pack(fill="x", padx=8, pady=(10, 0))
         options = ctk.CTkFrame(media.body, fg_color="transparent")
-        options.pack(fill="x", pady=(12, 0))
+        options.pack(fill="x", pady=(4, 0))
         for column in range(5):
             options.grid_columnconfigure(column, weight=1)
 
@@ -641,7 +670,9 @@ class App:
 
         self.trans_compute_var = ctk.StringVar(value=self.cfg.transcribe_compute_type)
         self._combo_option(
-            options, "模型", self.trans_model_var, WHISPER_MODELS, 0, 0, editable=True
+            options, "模型", self.trans_model_var, model_choices(), 0, 0, editable=True,
+            # Keep only the model name in the box; the hint is for the open menu.
+            command=lambda choice: self.trans_model_var.set(model_name(choice)),
         )
         self._combo_option(options, "设备", self.trans_device_var, DEVICES, 1, 0)
         self._combo_option(
@@ -677,14 +708,14 @@ class App:
 
     def _combo_option(
         self, parent: Any, label: str, variable: Any, values: Any, column: int, row: int,
-        editable: bool = False,
+        editable: bool = False, command: Any = None,
     ) -> None:
         box = ctk.CTkFrame(parent, fg_color="transparent")
         box.grid(row=row, column=column, sticky="ew", padx=8, pady=6)
         ctk.CTkLabel(box, text=label, font=_font(11), text_color=MUTED).pack(anchor="w")
         ctk.CTkComboBox(
             box, values=list(values), variable=variable, height=32,
-            state="normal" if editable else "readonly",
+            state="normal" if editable else "readonly", command=command,
             fg_color=INPUT_BG, border_color=BORDER, button_color=BORDER, font=_font(12),
         ).pack(fill="x", pady=(2, 0))
 

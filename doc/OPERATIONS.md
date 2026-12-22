@@ -417,8 +417,8 @@ large-v3-turbo 对比（同一台机器，int8，beam 5，VAD 开）：
 
 转录中途显存不足时，程序会打印警告并自动用 CPU 重做这个文件（之后的文件也留在 CPU 上，直到重启任务）。
 
-> 打包的 exe **没有内置** CUDA 运行库，依赖系统 PATH 里的 CUDA/cuDNN。
-> 只想在 exe 里用 GPU 的话，最稳是装 CUDA Toolkit；或直接用源码跑。
+> 打包的 exe **没有内置** CUDA 运行库。它会用系统 PATH 里的 CUDA/cuDNN，也会到 PATH 上的
+> Python 里找 pip 装的 nvidia-cublas-cu12 / nvidia-cudnn-cu12。都没有时打印警告并改用 CPU。
 
 **模型选择**（可以填任意 CTranslate2 模型名）
 
