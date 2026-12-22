@@ -20,6 +20,7 @@ from src.srt_daemon.fetch import (
     FetchTarget,
     has_subtitle_entries,
     load_cookie_header,
+    normalize_url,
     subtitle_coverage,
     parse_bilibili_bvid,
     subtitle_is_plausible,
@@ -107,6 +108,29 @@ class TestPlatform:
     )
     def test_platform_of(self, url: str, expected: str) -> None:
         assert platform_of(url) == expected
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            (
+                "https://www.douyin.com/jingxuan?modal_id=7706023424266751286",
+                "https://www.douyin.com/video/7706023424266751286",
+            ),
+            (
+                "https://www.douyin.com/user/abc?from=x&modal_id=77",
+                "https://www.douyin.com/video/77",
+            ),
+            (
+                "https://www.iesdouyin.com/share/video/77/?region=CN",
+                "https://www.douyin.com/video/77",
+            ),
+            ("https://www.douyin.com/video/77", "https://www.douyin.com/video/77"),
+            ("https://example.com/?modal_id=77", "https://example.com/?modal_id=77"),
+            (" https://youtu.be/abc ", "https://youtu.be/abc"),
+        ],
+    )
+    def test_normalize_url(self, url: str, expected: str) -> None:
+        assert normalize_url(url) == expected
 
 
 class TestSafeFilename:
@@ -232,6 +256,11 @@ class TestSubtitleEntries:
 
 
 class TestFetcherOptions:
+    def test_node_is_enabled_for_youtube(self, fetch_config: Config) -> None:
+        """yt-dlp only looks for deno unless told otherwise."""
+        options = Fetcher(fetch_config)._base_options()
+        assert options["js_runtimes"] == {"deno": {}, "node": {}}
+
     def test_proxy_and_cookies_from_config(self, fetch_config: Config, tmp_path: Path) -> None:
         cookies = tmp_path / "cookies.txt"
         cookies.write_text("# Netscape HTTP Cookie File\n", encoding="utf-8")
@@ -721,6 +750,39 @@ class TestFetchRun:
             outcome = fetcher.run("https://youtu.be/abc")
 
         assert outcome.source == "transcript"
+
+    @pytest.mark.parametrize("has_subtitles", [True, False])
+    def test_failed_video_still_makes_a_note(
+        self, fetch_config: Config, tmp_path: Path, has_subtitles: bool
+    ) -> None:
+        """The picture is only needed for screenshots; a 403 must not kill the note."""
+        subtitle = tmp_path / "sub.vtt"
+        subtitle.write_text(
+            "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nhello\n", encoding="utf-8"
+        )
+        result = type("R", (), {
+            "output_path": tmp_path / "note.md",
+            "profile": type("P", (), {"profile": type("F", (), {"id": "course"})})(),
+            "speaker": type("S", (), {"mode": "inferred"})(),
+        })()
+
+        with patch.object(Fetcher, "probe", return_value=self._target()), patch.object(
+            Fetcher, "download_subtitle", return_value=subtitle if has_subtitles else None
+        ), patch.object(
+            Fetcher, "download_video", side_effect=FetchError("HTTP Error 403")
+        ), patch.object(
+            Fetcher, "download_audio", return_value=tmp_path / "a.m4a"
+        ) as audio, patch.object(
+            Fetcher, "transcribe_to_subtitle", return_value=subtitle
+        ), patch(
+            "src.srt_daemon.pipeline.generate_notes", return_value=result
+        ) as notes:
+            outcome = Fetcher(fetch_config, screenshots=True).run("https://youtu.be/abc")
+
+        assert outcome.source == ("subtitles" if has_subtitles else "transcript")
+        assert audio.called is not has_subtitles
+        assert notes.call_args.kwargs["screenshots"] is False
+        assert notes.call_args.kwargs["video_path"] is None
 
     def test_fetch_error_propagates(self, fetch_config: Config) -> None:
         fetcher = Fetcher(fetch_config)

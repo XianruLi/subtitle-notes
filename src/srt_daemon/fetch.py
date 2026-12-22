@@ -50,6 +50,14 @@ PLATFORM_PATTERNS: tuple[tuple[str, str], ...] = (
     (r"kuaishou\.com", "kuaishou"),
 )
 
+#: Douyin keeps the video id in ``modal_id`` when a clip is opened on top of
+#: another page (精选, search, a user's profile), and in the path of share pages.
+_DOUYIN_ID = re.compile(r"(?:[?&]modal_id=|/share/video/)(\d+)")
+
+#: JavaScript runtimes yt-dlp may use for YouTube (some formats need one).
+#: yt-dlp enables only deno by default; runtimes that are not installed are ignored.
+_JS_RUNTIMES = ("deno", "node")
+
 #: Bilibili video id.
 _BILIBILI_BVID = re.compile(r"(BV[0-9A-Za-z]{10})")
 
@@ -88,6 +96,16 @@ def platform_of(url: str) -> str:
         if re.search(pattern, lowered):
             return name
     return "other"
+
+
+def normalize_url(url: str) -> str:
+    """Rewrite page addresses yt-dlp does not know into the plain video URL."""
+    url = url.strip()
+    if platform_of(url) == "douyin":
+        match = _DOUYIN_ID.search(url)
+        if match:
+            return f"https://www.douyin.com/video/{match.group(1)}"
+    return url
 
 
 def safe_filename(title: str, *, max_length: int = 80) -> str:
@@ -424,6 +442,7 @@ class Fetcher:
             "retries": 5,
             "extractor_retries": 2,
             "logger": self._ydl_logger,
+            "js_runtimes": {name: {} for name in _JS_RUNTIMES},
         }
         if self._proxy:
             options["proxy"] = self._proxy
@@ -621,6 +640,7 @@ class Fetcher:
         while the flat list takes ~2 s.  The chosen part is then resolved on its
         own by :meth:resolve_part.
         """
+        url = normalize_url(url)
         platform = platform_of(url)
         if platform == "bilibili":
             target = self._bilibili_parts(url)
@@ -880,6 +900,22 @@ class Fetcher:
                 return path
         raise FetchError("Video download produced no file")
 
+    def _video_for_screenshots(
+        self, target: FetchTarget, workdir: Path
+    ) -> Optional[Path]:
+        """Download the video, or return None so the note is made without images."""
+        try:
+            return self.download_video(target, workdir)
+        except FetchError as exc:
+            log.warning("%s", exc)
+            if target.platform == "youtube":
+                log.warning(
+                    "YouTube changes often; an outdated yt-dlp is a common cause: "
+                    "python -m pip install -U \"yt-dlp[default]\""
+                )
+            log.warning("Continuing without screenshots")
+            return None
+
     # -- transcription --------------------------------------------------------
 
     def transcribe_to_subtitle(self, audio: Path, workdir: Path) -> Path:
@@ -948,15 +984,15 @@ class Fetcher:
             source = "subtitles"
             if subtitle is None:
                 if want_shots:
-                    video = self.download_video(target, workdir)
-                    audio = video
-                else:
-                    audio = self.download_audio(target, workdir)
+                    video = self._video_for_screenshots(target, workdir)
+                audio = video or self.download_audio(target, workdir)
                 subtitle = self.transcribe_to_subtitle(audio, workdir)
                 source = "transcript"
             elif want_shots:
                 # Subtitles were free, but frames still need the picture.
-                video = self.download_video(target, workdir)
+                video = self._video_for_screenshots(target, workdir)
+            # Without the picture the AI must not be asked for screenshots.
+            want_shots = want_shots and video is not None
 
             stem = safe_filename(target.title)
             final_subtitle = workdir / f"{stem}.vtt"

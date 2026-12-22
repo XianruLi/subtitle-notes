@@ -74,6 +74,14 @@ def selftest() -> int:
     except Exception as exc:  # noqa: BLE001 - optional feature
         report(f"import tray       : unavailable ({type(exc).__name__}) - tray disabled")
 
+    from src.srt_daemon.icon import ICON_PATH
+
+    if ICON_PATH.is_file():
+        report("app icon     : OK")
+    else:
+        problems.append(f"missing icon: {ICON_PATH}")
+        report("app icon     : MISSING")
+
     try:
         from src.srt_daemon.config import load_config
         from src.srt_daemon.diarize import get_diarizer

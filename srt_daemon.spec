@@ -57,6 +57,9 @@ for package in ("ctranslate2", "sherpa_onnx", "onnxruntime", "av", "tokenizers")
 # folder).
 datas = [("doc/prompts", "doc/prompts")]
 
+# The window icon is read from disk at runtime (src/srt_daemon/icon.py).
+datas += [("src/srt_daemon/assets/app.ico", "src/srt_daemon/assets")]
+
 # customtkinter ships its theme JSON + assets outside the package modules.
 try:
     datas += collect_data_files("customtkinter")
@@ -101,6 +104,7 @@ exe = EXE(
     strip=False,
     upx=False,
     console=False,
+    icon="src/srt_daemon/assets/app.ico",
 )
 
 coll = COLLECT(

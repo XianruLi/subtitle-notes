@@ -289,6 +289,10 @@ bilibili cc: 中文 (ai-zh) - 51 cue(s), covers 9% -> NOT usable, transcription 
 **YouTube** 通常无需登录；如果下载失败，把代理写进 fetch.proxy（例如
 http://127.0.0.1:10808）或设置环境变量 HTTPS_PROXY。
 
+YouTube 下载视频偶尔报 HTTP Error 403。先更新 yt-dlp：
+python -m pip install -U "yt-dlp[default]"（建议同时装有 Node.js 22+ 或 Deno），再重新打包 exe。
+视频下载失败时程序会跳过截图，照常用字幕生成笔记。
+
 **实测会遇到的两种平台拒绝**（都已内置处理）：
 
 - HTTP Error 567（B站 CDN 风控）：短时间内连续抓多个视频后出现，重试也不一定恢复。

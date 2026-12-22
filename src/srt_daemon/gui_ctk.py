@@ -34,7 +34,6 @@ from src.srt_daemon.gui import (
     GuiSettings,
     LogTail,
     WatcherRunner,
-    _tray_image,
     enable_dpi_awareness,
     is_autostart_enabled,
     set_autostart,
@@ -42,6 +41,7 @@ from src.srt_daemon.gui import (
 )
 from src.srt_daemon import progress as progress_reporting
 from src.srt_daemon.config import load_config
+from src.srt_daemon.icon import apply_window_icon, draw_icon, use_own_taskbar_icon
 from src.srt_daemon.logger import setup_logging
 
 # ---------------------------------------------------------------------------
@@ -204,7 +204,9 @@ class App:
         self._tray_icon: Any = None
 
         ctk.set_appearance_mode("dark" if self.settings.dark_mode else "light")
+        use_own_taskbar_icon()
         self.root = ctk.CTk(fg_color=BG)
+        apply_window_icon(self.root)
         self.root.title(APP_TITLE)
         # customtkinter multiplies geometry by the DPI scale, so compute the
         # logical size from the physical screen to stay inside the display.
@@ -1662,7 +1664,7 @@ class App:
         try:
             import pystray
 
-            image = _tray_image()
+            image = draw_icon()
         except Exception:  # noqa: BLE001 - tray is optional
             self._tray_icon = None
             return

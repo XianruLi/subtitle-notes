@@ -38,7 +38,7 @@ python -m src.srt_daemon.main --scan   # 或者命令行扫一遍
 笔记默认生成在 `output/<文件名>/` 下（可以改成跟着源文件走，见下）。
 
 > **不想装 Python？** 直接下 Windows 便携版（解压即用，不用装依赖）：
-> [Releases · v0.7.0](https://github.com/XianruLi/subtitle-notes/releases/tag/v0.7.0)
+> [Releases · v0.7.1](https://github.com/XianruLi/subtitle-notes/releases/tag/v0.7.1)
 > —— 解压后双击 `SRTDaemon.exe`，第一次仍需自己填 `.env`。
 
 ## 三种入口，按场景选
@@ -230,8 +230,10 @@ P1000 实测（4 分钟课程，beam 5）：英文用 `large-v3-turbo` 约 6× �
 
   程序会检查字幕**覆盖率**（低于 60% 视为不可用，自动转写），并校验字幕时长是否与
   视频匹配，避免拿到别的视频的字幕。
-- **YouTube**：通常不需要登录；连不上就在 `fetch.proxy` 里填代理。
-- **抖音 / 快手**：实验性，通常需要 cookie。
+- **YouTube**：通常不需要登录；连不上就在 `fetch.proxy` 里填代理。建议装 Node.js 22+ 或 Deno。
+  下载视频报 HTTP Error 403 时先更新 yt-dlp：`python -m pip install -U "yt-dlp[default]"`
+- **抖音 / 快手**：实验性，通常需要 cookie。抖音弹窗地址（`...?modal_id=数字`）可以直接粘贴。
+- 插入截图需要下载视频；下载失败时会跳过截图，照常出笔记。
 - 不想要网络功能：`fetch.enabled: false`，页面和 `--fetch` 命令都会消失。
 
 ## 目录结构
@@ -308,6 +310,14 @@ dist\SRTDaemon\SRTDaemon.exe --selftest
 填「说话人数」。
 
 ## 更新日志
+
+**v0.7.1（2026-12-22）**
+
+- **修复 YouTube 下载报 HTTP Error 403**：yt-dlp 更新到 2026.12.12，并支持用 Node.js 解 YouTube 的
+  JavaScript 挑战
+- **截图用的视频下载失败时，不再整篇笔记失败**：跳过截图，照常用字幕（或下载音频转写）出笔记
+- 抖音网页弹窗地址（`...?modal_id=数字`）能识别了；抖音本身仍需要新鲜的 cookies
+- **统一图标**：exe、窗口标题栏和托盘用同一个图标
 
 **v0.7.0（2026-12-12）**
 

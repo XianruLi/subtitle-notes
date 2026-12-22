@@ -30,7 +30,9 @@ pystray>=0.19
 pillow>=11.0
 
 # Online video (optional feature, disable with fetch.enabled: false)
-yt-dlp>=2026.10
+# [default] adds yt-dlp-ejs: with Node.js 22+ or Deno on PATH, yt-dlp can offer
+# all YouTube formats.  Update it when YouTube downloads start failing.
+yt-dlp[default]>=2026.12.12
 
 # Development
 pytest>=9.0

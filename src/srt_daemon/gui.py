@@ -36,6 +36,7 @@ from tkinter.scrolledtext import ScrolledText
 
 from src.srt_daemon import __version__
 from src.srt_daemon.config import load_config
+from src.srt_daemon.icon import apply_window_icon, draw_icon, use_own_taskbar_icon
 
 APP_NAME = "SRT Daemon"
 APP_TITLE = f"{APP_NAME} v{__version__}"
@@ -1228,7 +1229,7 @@ class App:
         try:
             import pystray
 
-            image = _tray_image()
+            image = draw_icon()
         except Exception:  # noqa: BLE001 - tray is optional
             self._tray_icon = None
             return
@@ -1337,23 +1338,6 @@ def enable_dpi_awareness() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Tray icon artwork
-# ---------------------------------------------------------------------------
-
-
-def _tray_image() -> Any:
-    """Draw a small subtitle-badge icon for the notification area."""
-    from PIL import Image, ImageDraw
-
-    image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(image)
-    draw.rounded_rectangle((4, 4, 60, 60), radius=14, fill="#1f2937")
-    draw.rounded_rectangle((13, 21, 51, 29), radius=4, fill="#22c55e")
-    draw.rounded_rectangle((13, 36, 41, 44), radius=4, fill="#9ca3af")
-    return image
-
-
-# ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
 
@@ -1361,7 +1345,9 @@ def _tray_image() -> Any:
 def main(config_path: Optional[str] = None, start_hidden: bool = False) -> None:
     """Open the window (or start hidden in the tray)."""
     enable_dpi_awareness()
+    use_own_taskbar_icon()
     root = tk.Tk()
+    apply_window_icon(root)
     try:
         App(root, config_path=config_path, start_hidden=start_hidden)
     except Exception as exc:  # noqa: BLE001 - last-resort startup report
